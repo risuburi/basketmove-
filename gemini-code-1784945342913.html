@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>バスケ動画比較アプリ (ズーム・位置合わせ＆重ね合わせ対応版)</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; background: #111; color: #fff; font-family: -apple-system, BlinkMacSystemFont, sans-serif; overflow: hidden; display: flex; flex-direction: column; height: 100vh; }
+        
+        /* トップステータスバー＆モード切替 */
+        .status-bar { height: 44px; background: #1c1c1e; display: flex; align-items: center; justify-content: space-between; padding: 0 15px; border-bottom: 1px solid #333; z-index: 20; }
+        .mode-group { display: flex; background: #2c2c2e; border-radius: 8px; padding: 2px; }
+        .mode-btn { background: transparent; color: #aaa; border: none; padding: 6px 12px; border-radius: 6px; font-size: 13px; font-weight: bold; cursor: pointer; transition: 0.2s; }
+        .mode-btn.active { background: #0a84ff; color: #fff; }
+        
+        .status-badge { display: flex; align-items: center; gap: 6px; font-weight: bold; padding: 4px 10px; border-radius: 12px; font-size: 13px; }
+        .badge-locked { background: #34c759; color: #000; }
+        .badge-unlocked { background: #ff9500; color: #000; }
+        .btn-sync { background: #0a84ff; color: #fff; border: none; padding: 6px 14px; border-radius: 15px; font-size: 13px; font-weight: bold; cursor: pointer; }
+
+        /* 重ね合わせ時の透過度スライダー（バー） */
+        .opacity-control-bar { height: 40px; background: rgba(10, 132, 255, 0.15); border-bottom: 1px solid #0a84ff; display: none; align-items: center; justify-content: center; gap: 15px; padding: 0 20px; z-index: 15; }
+        .opacity-control-bar.show { display: flex; }
+        .opacity-slider { width: 250px; -webkit-appearance: none; height: 6px; background: #555; border-radius: 3px; outline: none; }
+        .opacity-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%; background: #0a84ff; border: 2px solid #fff; cursor: pointer; }
+
+        /* 動画コンテナ（モードによってレイアウト可変） */
+        .video-container { display: flex; flex: 1; width: 100vw; position: relative; overflow: hidden; background: #000; }
+        .video-box { flex: 1; position: relative; background: #000; border: 1px solid #222; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }
+        
+        /* 重ね合わせモードの時のスタイル変更 */
+        .video-container.overlay-mode .video-box { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: none; }
+        .video-container.overlay-mode #boxB { z-index: 5; background: transparent; }
+        .video-container.overlay-mode #boxA { z-index: 4; }
+
+        /* ファイル読み込みボタン */
+        .box-header { position: absolute; top: 10px; left: 10px; z-index: 10; display: flex; gap: 8px; align-items: center; }
+        .btn-select { background: rgba(28, 28, 30, 0.8); backdrop-filter: blur(8px); color: #fff; border: 1px solid rgba(255, 255, 255, 0.3); padding: 6px 12px; border-radius: 16px; font-size: 13px; font-weight: bold; cursor: pointer; }
+        .file-name { font-size: 11px; color: #ccc; background: rgba(0,0,0,0.6); padding: 4px 8px; border-radius: 4px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+        /* 動画描画エリア（変形適用ターゲット） */
+        .video-wrapper { position: relative; flex: 1; width: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+        video { width: 100%; height: 100%; object-fit: contain; transition: transform 0.05s linear; }
+        
+        /* 最前面の固定キャンバス（ペン描画用） */
+        canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: auto; z-index: 10; }
+        
+        /* サイズ＆位置調整（ズーム/パン）パネル */
+        .transform-controls { background: rgba(20, 20, 22, 0.9); border-top: 1px solid #333; padding: 6px 12px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; z-index: 12; font-size: 11px; color: #bbb; }
+        .transform-group { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 120px; }
+        .transform-slider { flex: 1; -webkit-appearance: none; height: 3px; background: #444; border-radius: 2px; }
+        .transform-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; border-radius: 50%; background: #fff; cursor: pointer; }
+        .btn-reset { background: #3a3a3c; color: #aaa; border: none; padding: 3px 8px; border-radius: 4px; font-size: 10px; cursor: pointer; }
+
+        /* 個別シークコントロール */
+        .sub-controls { height: 34px; background: rgba(28, 28, 30, 0.95); display: flex; align-items: center; gap: 8px; padding: 0 10px; z-index: 12; border-top: 1px solid #222; }
+        .sub-controls button { background: #3a3a3c; color: #fff; border: none; padding: 4px 8px; border-radius: 6px; font-size: 11px; cursor: pointer; }
+        .slider { flex: 1; -webkit-appearance: none; height: 4px; background: #555; border-radius: 2px; }
+        .slider::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: #fff; cursor: pointer; }
+        .time-label { font-size: 11px; color: #ccc; font-variant-numeric: tabular-nums; min-width: 42px; text-align: right; }
+
+        /* マスターコントロールバー */
+        .master-controls { height: 75px; background: #1c1c1e; display: flex; align-items: center; justify-content: center; gap: 15px; padding: 0 20px; border-top: 1px solid #333; z-index: 20; }
+        button.ctrl-btn { background: #0a84ff; color: #fff; border: none; padding: 12px 20px; font-size: 15px; border-radius: 10px; cursor: pointer; font-weight: bold; }
+        button.ctrl-btn:active { transform: scale(0.96); }
+        .btn-step-master { background: #3a3a3c !important; }
+        .btn-clear { background: #ff453a !important; }
+        .btn-lock-toggle { background: #3a3a3c; border: 1px solid #555 !important; }
+    </style>
+</head>
+<body>
+
+    <!-- ステータスバー -->
+    <div class="status-bar">
+        <div class="mode-group">
+            <button id="btnSideBySide" class="mode-btn active" onclick="setMode('side')">🔲 左右並べ</button>
+            <button id="btnOverlay" class="mode-btn" onclick="setMode('overlay')">🔀 重ね合わせ</button>
+        </div>
+        <div id="statusBadge" class="status-badge badge-unlocked"><span>🔓 調整モード</span></div>
+        <div id="offsetDisplay" style="color: #ccc; font-size: 12px;">タイムシフト: 0.00秒</div>
+        <button class="btn-sync" onclick="setSyncPoint()">🔗 リリース位置で同期</button>
+    </div>
+
+    <!-- 重ね合わせモード時専用：透過度バランス調整バー -->
+    <div id="opacityBar" class="opacity-control-bar">
+        <span style="font-size: 12px; font-weight: bold; color: #fff;">お手本 (A) が濃い ◀</span>
+        <input type="range" class="opacity-slider" id="opacitySlider" min="0" max="1" step="0.05" value="0.5" oninput="updateOverlayOpacity(this.value)">
+        <span style="font-size: 12px; font-weight: bold; color: #fff;">▶ 自分 (B) が濃い</span>
+    </div>
+
+    <!-- 動画コンテナ -->
+    <div id="videoContainer" class="video-container">
+        
+        <!-- 左：お手本動画 (A) -->
+        <div id="boxA" class="video-box">
+            <div class="box-header">
+                <input type="file" id="fileA" accept="video/*" style="display: none;" onchange="loadLocalVideo(this, 'videoA', 'nameA')">
+                <button class="btn-select" onclick="document.getElementById('fileA').click()">📁 お手本を選択</button>
+                <span id="nameA" class="file-name">未選択</span>
+            </div>
+            <div class="video-wrapper">
+                <video id="videoA" playsinline muted></video>
+                <canvas id="canvasA"></canvas>
+            </div>
+            <!-- サイズ＆位置調整バー -->
+            <div class="transform-controls">
+                <span style="font-weight: bold; color: #fff;">サイズ調整 A:</span>
+                <div class="transform-group">🔍 <input type="range" class="transform-slider" id="zoomA" min="0.5" max="3.0" step="0.05" value="1.0" oninput="applyTransform('A')"></div>
+                <div class="transform-group">↔ <input type="range" class="transform-slider" id="panXA" min="-300" max="300" step="5" value="0" oninput="applyTransform('A')"></div>
+                <div class="transform-group">↕ <input type="range" class="transform-slider" id="panYA" min="-300" max="300" step="5" value="0" oninput="applyTransform('A')"></div>
+                <button class="btn-reset" onclick="resetTransform('A')">リセット</button>
+            </div>
+            <!-- 個別シークバー -->
+            <div class="sub-controls">
+                <button onclick="stepIndividual('videoA', -1)">◀ 1コマ</button>
+                <input type="range" class="slider" id="sliderA" value="0" step="0.01" oninput="onIndividualSeek('videoA', this.value)">
+                <button onclick="stepIndividual('videoA', 1)">1コマ ▶</button>
+                <span id="timeA" class="time-label">0.00s</span>
+            </div>
+        </div>
+
+        <!-- 右：自分の練習動画 (B) -->
+        <div id="boxB" class="video-box">
+            <div class="box-header">
+                <input type="file" id="fileB" accept="video/*" style="display: none;" onchange="loadLocalVideo(this, 'videoB', 'nameB')">
+                <button class="btn-select" onclick="document.getElementById('fileB').click()">📁 自分の動画</button>
+                <span id="nameB" class="file-name">未選択</span>
+            </div>
+            <div class="video-wrapper">
+                <video id="videoB" playsinline muted></video>
+                <canvas id="canvasB"></canvas>
+            </div>
+            <!-- サイズ＆位置調整バー -->
+            <div class="transform-controls">
+                <span style="font-weight: bold; color: #fff;">サイズ調整 B:</span>
+                <div class="transform-group">🔍 <input type="range" class="transform-slider" id="zoomB" min="0.5" max="3.0" step="0.05" value="1.0" oninput="applyTransform('B')"></div>
+                <div class="transform-group">↔ <input type="range" class="transform-slider" id="panXB" min="-300" max="300" step="5" value="0" oninput="applyTransform('B')"></div>
+                <div class="transform-group">↕ <input type="range" class="transform-slider" id="panYB" min="-300" max="300" step="5" value="0" oninput="applyTransform('B')"></div>
+                <button class="btn-reset" onclick="resetTransform('B')">リセット</button>
+            </div>
+            <!-- 個別シークバー -->
+            <div class="sub-controls">
+                <button onclick="stepIndividual('videoB', -1)">◀ 1コマ</button>
+                <input type="range" class="slider" id="sliderB" value="0" step="0.01" oninput="onIndividualSeek('videoB', this.value)">
+                <button onclick="stepIndividual('videoB', 1)">1コマ ▶</button>
+                <span id="timeB" class="time-label">0.00s</span>
+            </div>
+        </div>
+
+    </div>
+
+    <!-- マスターコントロールバー -->
+    <div class="master-controls">
+        <button class="ctrl-btn btn-lock-toggle" id="lockToggleBtn" onclick="toggleLock()">🔒 ロック解除</button>
+        <button class="ctrl-btn btn-step-master" onclick="stepMaster(-1)">◀◀ 1コマ戻る</button>
+        <button class="ctrl-btn" id="playBtn" onclick="togglePlayMaster()">▶ 再生 / 停止</button>
+        <button class="ctrl-btn btn-step-master" onclick="stepMaster(1)">1コマ進む ▶▶</button>
+        <button class="ctrl-btn btn-clear" onclick="clearCanvas()">🗑 ライン消去</button>
+    </div>
+
+    <script>
+        const videoA = document.getElementById('videoA');
+        const videoB = document.getElementById('videoB');
+        const canvasA = document.getElementById('canvasA');
+        const canvasB = document.getElementById('canvasB');
+        const sliderA = document.getElementById('sliderA');
+        const sliderB = document.getElementById('sliderB');
+        const fps = 30;
+
+        let isLocked = false;
+        let timeOffset = 0;
+
+        // --- 1. 表示モード切替（左右並べ ⇔ 透過重ね合わせ） ---
+        function setMode(mode) {
+            const container = document.getElementById('videoContainer');
+            const btnSide = document.getElementById('btnSideBySide');
+            const btnOverlay = document.getElementById('btnOverlay');
+            const opacityBar = document.getElementById('opacityBar');
+            const boxB = document.getElementById('boxB');
+
+            if (mode === 'overlay') {
+                container.classList.add('overlay-mode');
+                btnSide.classList.remove('active');
+                btnOverlay.classList.add('active');
+                opacityBar.classList.add('show');
+                // 重ね合わせ時は動画Bに透明度を適用
+                updateOverlayOpacity(document.getElementById('opacitySlider').value);
+                // 重ね合わせモード時は、下の動画のキャンバスは非表示にし最前面のみ描画
+                canvasA.style.pointerEvents = 'none';
+            } else {
+                container.classList.remove('overlay-mode');
+                btnSide.classList.add('active');
+                btnOverlay.classList.remove('active');
+                opacityBar.classList.remove('show');
+                boxB.style.opacity = '1.0';
+                canvasA.style.pointerEvents = 'auto';
+            }
+            setTimeout(resizeAllCanvases, 100);
+        }
+
+        function updateOverlayOpacity(val) {
+            const boxB = document.getElementById('boxB');
+            if (document.getElementById('videoContainer').classList.contains('overlay-mode')) {
+                boxB.style.opacity = val;
+            }
+        }
+
+        // --- 2. ズーム＆移動（パン）の変形適用 ---
+        function applyTransform(target) {
+            const zoom = document.getElementById(`zoom${target}`).value;
+            const panX = document.getElementById(`panX${target}`).value;
+            const panY = document.getElementById(`panY${target}`).value;
+            const video = document.getElementById(`video${target}`);
+            
+            video.style.transform = `scale(${zoom}) translate(${panX}px, ${panY}px)`;
+        }
+
+        function resetTransform(target) {
+            document.getElementById(`zoom${target}`).value = 1.0;
+            document.getElementById(`panX${target}`).value = 0;
+            document.getElementById(`panY${target}`).value = 0;
+            applyTransform(target);
+        }
+
+        // --- 3. 同期ロック＆タイムシフト管理 ---
+        function updateLockUI() {
+            const badge = document.getElementById('statusBadge');
+            const toggleBtn = document.getElementById('lockToggleBtn');
+            const offsetLabel = document.getElementById('offsetDisplay');
+
+            if (isLocked) {
+                badge.className = "status-badge badge-locked";
+                badge.innerHTML = "<span>🔒 同期ロック中</span>";
+                toggleBtn.textContent = "🔓 ロック解除";
+                toggleBtn.style.background = "#0a84ff";
+            } else {
+                badge.className = "status-badge badge-unlocked";
+                badge.innerHTML = "<span>🔓 調整モード</span>";
+                toggleBtn.textContent = "🔒 ロックする";
+                toggleBtn.style.background = "#3a3a3c";
+            }
+            offsetLabel.textContent = `タイムシフト: ${timeOffset >= 0 ? '+' : ''}${timeOffset.toFixed(2)}秒`;
+        }
+
+        function toggleLock() {
+            isLocked = !isLocked;
+            if (isLocked && videoA.src && videoB.src) {
+                timeOffset = videoB.currentTime - videoA.currentTime;
+            }
+            updateLockUI();
+        }
+
+        function setSyncPoint() {
+            if (!videoA.src || !videoB.src) {
+                alert("両方の動画を読み込んでください。");
+                return;
+            }
+            timeOffset = videoB.currentTime - videoA.currentTime;
+            isLocked = true;
+            updateLockUI();
+            
+            document.querySelector('.status-bar').style.background = '#0a84ff';
+            setTimeout(() => { document.querySelector('.status-bar').style.background = '#1c1c1e'; }, 200);
+        }
+
+        // --- 4. シーク＆再生コントロール ---
+        function stepIndividual(videoId, dir) {
+            isLocked = false;
+            updateLockUI();
+            const v = document.getElementById(videoId);
+            if (!v.src) return;
+            v.pause();
+            v.currentTime = Math.max(0, v.currentTime + (1 / fps) * dir);
+        }
+
+        function onIndividualSeek(videoId, val) {
+            isLocked = false;
+            updateLockUI();
+            const v = document.getElementById(videoId);
+            if (!v.src) return;
+            v.pause();
+            v.currentTime = parseFloat(val);
+        }
+
+        function togglePlayMaster() {
+            if (!videoA.src || !videoB.src) return;
+            if (videoA.paused || videoB.paused) {
+                if (isLocked) videoB.currentTime = Math.max(0, videoA.currentTime + timeOffset);
+                videoA.play();
+                videoB.play();
+            } else {
+                videoA.pause();
+                videoB.pause();
+            }
+        }
+
+        function stepMaster(dir) {
+            videoA.pause();
+            videoB.pause();
+            const stepTime = (1 / fps) * dir;
+            if (videoA.src) videoA.currentTime = Math.max(0, videoA.currentTime + stepTime);
+            if (videoB.src) {
+                if (isLocked) {
+                    videoB.currentTime = Math.max(0, videoA.currentTime + timeOffset);
+                } else {
+                    videoB.currentTime = Math.max(0, videoB.currentTime + stepTime);
+                }
+            }
+        }
+
+        // --- 5. 動画ローダー＆タイムスタンプ ---
+        function loadLocalVideo(inputElement, videoId, nameLabelId) {
+            const file = inputElement.files[0];
+            if (!file) return;
+            const videoElement = document.getElementById(videoId);
+            document.getElementById(nameLabelId).textContent = file.name;
+
+            if (videoElement.src) URL.revokeObjectURL(videoElement.src);
+            videoElement.src = URL.createObjectURL(file);
+            videoElement.load();
+
+            videoElement.onloadedmetadata = () => {
+                const slider = videoId === 'videoA' ? sliderA : sliderB;
+                slider.max = videoElement.duration;
+                resizeAllCanvases();
+            };
+        }
+
+        function bindTimeUpdate(video, slider, timeLabelId) {
+            video.addEventListener('timeupdate', () => {
+                slider.value = video.currentTime;
+                document.getElementById(timeLabelId).textContent = `${video.currentTime.toFixed(2)}s`;
+
+                if (isLocked && !videoA.paused && video === videoA && videoB.src) {
+                    const targetTime = videoA.currentTime + timeOffset;
+                    if (Math.abs(videoB.currentTime - targetTime) > 0.08) {
+                        videoB.currentTime = Math.max(0, targetTime);
+                    }
+                }
+            });
+        }
+        bindTimeUpdate(videoA, sliderA, 'timeA');
+        bindTimeUpdate(videoB, sliderB, 'timeB');
+
+        // --- 6. Apple Pencil 描画キャンバス ---
+        function setupCanvas(canvas) {
+            const ctx = canvas.getContext('2d');
+            let isDrawing = false;
+
+            canvas.addEventListener('pointerdown', (e) => {
+                if (e.pointerType !== 'pen' && e.pointerType !== 'mouse') return;
+                isDrawing = true;
+                ctx.beginPath();
+                ctx.moveTo(e.offsetX, e.offsetY);
+            });
+
+            canvas.addEventListener('pointermove', (e) => {
+                if (!isDrawing) return;
+                ctx.lineTo(e.offsetX, e.offsetY);
+                ctx.stroke();
+            });
+
+            window.addEventListener('pointerup', () => isDrawing = false);
+        }
+
+        function resizeAllCanvases() {
+            [canvasA, canvasB].forEach(canvas => {
+                const parent = canvas.parentElement;
+                canvas.width = parent.clientWidth;
+                canvas.height = parent.clientHeight;
+                const ctx = canvas.getContext('2d');
+                ctx.strokeStyle = '#FFD700';
+                ctx.lineWidth = 4;
+                ctx.lineCap = 'round';
+            });
+        }
+
+        window.addEventListener('resize', resizeAllCanvases);
+        resizeAllCanvases();
+        setupCanvas(canvasA);
+        setupCanvas(canvasB);
+
+        function clearCanvas() {
+            canvasA.getContext('2d').clearRect(0, 0, canvasA.width, canvasA.height);
+            canvasB.getContext('2d').clearRect(0, 0, canvasB.width, canvasB.height);
+        }
+    </script>
+</body>
+</html>
